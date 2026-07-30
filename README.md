@@ -62,7 +62,7 @@ python hf_downloader.py
 ## 사용법
 
 1. **Hugging Face Repository ID** 에 다운로드할 저장소를 입력합니다.
-   예) `ACE-Step/acestep-v15-xl-sft`
+   예) `limico99/hf_downloader`
 2. 비공개 저장소이거나 접근 제한이 있다면 **HuggingFace Token** 을 입력합니다.
 3. **Save Destination Path** 에서 저장할 폴더를 지정합니다.
 4. 필요하면 **File Filter** 에 확장자를 쉼표로 구분해 입력합니다.
@@ -93,8 +93,3 @@ hf_completed_files.json
 __pycache__/
 *.pyc
 ```
-
-## 라이선스
-
-이 저장소에는 아직 라이선스가 지정되어 있지 않습니다. 배포 전 원하는 라이선스
-(MIT, Apache-2.0 등)를 선택해 `LICENSE` 파일을 추가하세요.
