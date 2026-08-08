@@ -94,3 +94,19 @@ def test_download_buttons_are_the_last_content_row():
     assert last_item.spacerItem() is None
     assert last_item.layout().itemAt(0).widget().objectName() == "startBtn"
     window.close()
+
+
+def test_download_mode_persists_in_config(tmp_path, monkeypatch):
+    qt_app = QApplication.instance() or QApplication([])
+    config_path = tmp_path / "config.json"
+    monkeypatch.setattr(app, "CONFIG_FILE", str(config_path))
+
+    first_window = app.MainWindow()
+    first_window.mode_group.button(2).setChecked(True)
+    first_window.save_config()
+    first_window.close()
+
+    second_window = app.MainWindow()
+
+    assert second_window.mode_group.checkedId() == 2
+    second_window.close()

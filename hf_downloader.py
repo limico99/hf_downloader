@@ -1674,6 +1674,10 @@ class MainWindow(QMainWindow):
         else:
             self.mirror_group.button(0).setChecked(True)
 
+        saved_mode = cfg.get("download_mode", 0)
+        if isinstance(saved_mode, int) and self.mode_group.button(saved_mode) is not None:
+            self.mode_group.button(saved_mode).setChecked(True)
+
         magnet_enabled = cfg.get("magnet_enabled", True)
         self.magnet_enabled = magnet_enabled
         self.magnet_action.setChecked(magnet_enabled)
@@ -1702,6 +1706,7 @@ class MainWindow(QMainWindow):
             "save_dir":        self.save_dir_edit.text(),
             "filter":          self.filter_edit.text(),
             "mirror":          mirror,
+            "download_mode":   self.mode_group.checkedId(),
             "pos_x":           self.x(),
             "pos_y":           self.y(),
             "magnet_enabled":  self.magnet_enabled,
