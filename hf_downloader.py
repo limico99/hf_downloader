@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QLineEdit, QPushButton, QRadioButton, QButtonGroup, QProgressBar,
     QScrollArea, QFileDialog, QMessageBox, QDialog, QTextEdit, QFrame,
+    QListWidget, QListWidgetItem,
 )
 from PySide6.QtCore import Qt, QObject, Signal, QThread, QTimer
 from PySide6.QtGui import QFont, QAction, QIcon
@@ -83,7 +84,7 @@ KEYRING_USER         = "hf_token"
 SNAP_THRESHOLD_PX    = 24    # [Fix 18] 자석 기능 — 화면/창 가장자리 감지 거리(px)
 SNAP_DEBOUNCE_MS     = 120   # [Fix 18] 드래그 종료 판정용 디바운스(ms)
 
-MAIN_W, MAIN_H = 680, 1040
+MAIN_W, MAIN_H = 680, 1130
 USAGE_W        = 420
 
 ICON_PATH = os.path.join(
@@ -103,6 +104,9 @@ HF Downloader Pro — 사용법
   4) 필요하면 "File Filter" 에 확장자를 쉼표로 구분해 입력합니다.
      예) .safetensors,.bin  →  해당 확장자 파일만 받습니다.
      비워두면 저장소의 모든 파일을 받습니다.
+  4-1) 특정 파일만 골라 받고 싶다면 "📋 파일 목록 불러오기" 버튼을 눌러
+       저장소의 파일 목록(+크기)을 불러온 뒤, 원하는 파일만 체크하세요.
+       불러오지 않으면 기존처럼 전체(또는 필터 적용) 파일을 받습니다.
   5) "▶ DOWNLOAD START" 버튼을 눌러 다운로드를 시작합니다.
 
 ■ 항목별 설명
@@ -115,6 +119,15 @@ HF Downloader Pro — 사용법
   • Mirror Server
       huggingface.co(기본) 또는 hf-mirror.com(한국에서 더 빠를 수 있음)
       중 선택합니다.
+
+  • 파일 선택
+      "📋 파일 목록 불러오기"를 누르면 저장소의 모든 파일명과 크기를
+      가져와 체크박스 목록으로 보여줍니다. 기본은 전체 선택 상태이며,
+      "전체 선택/전체 해제"로 일괄 조정하거나 개별 항목을 직접
+      체크/해제할 수 있습니다. 이 상태에서 다운로드를 시작하면 체크된
+      파일만 받습니다. "목록 지우기"를 누르면 선택 목록이 사라지고
+      다음 다운로드부터는 다시 전체(또는 File Filter 적용) 방식으로
+      돌아갑니다.
 
   • Speed Limit (MB/s)
       다운로드 속도를 제한합니다. 0 을 입력하면 제한이 없습니다.
@@ -134,11 +147,12 @@ HF Downloader Pro — 사용법
     있습니다.
 
 ■ 이어받기 / 재실행 시 자동 스킵
-  • 프로그램을 종료했다가 같은 저장소로 다시 실행하면, 이미 완료된
-    파일은 자동으로 건너뜁니다 (완료 이력은 hf_completed_files.json
+  • 프로그램을 종료했다가 같은 저장소를 다시 다운로드하면, 완료 이력이
+    있어도 파일을 새로 받습니다 (완료 이력은 hf_completed_files.json
     에 저장됩니다).
   • 받다가 중단된 파일은 서버가 Range 요청을 지원하는 경우 이어받기를
     시도하고, 지원하지 않으면 처음부터 다시 받습니다.
+  • 각 파일은 다운로드 직후 원격 파일 크기와 비교해 무결성을 검사합니다.
 
 ■ 창 자석 기능
   • 메인 창을 화면 가장자리 가까이(약 24px 이내)로 드래그하면 화면
@@ -241,6 +255,18 @@ QTextEdit {{
     background-color: {FIELD_BG}; border: 1px solid {BORDER};
     border-radius: 8px; padding: 10px;
 }}
+QListWidget {{
+    background-color: {FIELD_BG}; border: 1px solid {BORDER};
+    border-radius: 8px; padding: 4px; color: {TEXT};
+}}
+QListWidget::item {{ padding: 4px 2px; border-radius: 4px; }}
+QListWidget::item:hover {{ background-color: {BORDER}; }}
+QListWidget::indicator {{
+    width: 14px; height: 14px; border-radius: 3px; border: 2px solid {BORDER};
+}}
+QListWidget::indicator:checked {{
+    border: 2px solid {ACCENT}; background-color: {ACCENT};
+}}
 """
 
 
@@ -300,7 +326,8 @@ class DownloadWorker(QObject):
     finished              = Signal(bool, str)
 
     def __init__(self, repo_id, local_dir, mode, token, mirror,
-                 filter_ext, speed_limit_mb, completed_log: set):
+                 filter_ext, speed_limit_mb, completed_log: set,
+                 selected_files: list | None = None):
         super().__init__()
         self.repo_id        = repo_id
         self.local_dir      = local_dir
@@ -310,6 +337,9 @@ class DownloadWorker(QObject):
         self.filter_ext     = filter_ext
         self.speed_limit_mb = speed_limit_mb
         self._completed_log = completed_log   # 참조 공유 (완료 시 add)
+        # [파일 선택] "파일 목록 불러오기" 후 체크한 파일만 받고 싶을 때 사용.
+        # None 이면 기존 방식대로 저장소 전체 파일 목록 + 확장자 필터를 적용한다.
+        self.selected_files = selected_files
 
         self.ctrl = DownloadControl()
 
@@ -318,6 +348,7 @@ class DownloadWorker(QObject):
         self.total_bytes      = 0
         self.file_sizes: dict[str, int] = {}
         self.file_downloaded: dict[str, int] = {}
+        self._force_redownload_files: set[str] = set()
 
         self._session = requests.Session()
         _adp = requests.adapters.HTTPAdapter(pool_connections=16, pool_maxsize=32)
@@ -346,10 +377,14 @@ class DownloadWorker(QObject):
 
     def run(self):
         try:
-            api       = HfApi()
-            all_files = list(api.list_repo_files(self.repo_id, token=self.token or None))
-            files     = ([f for f in all_files if any(f.endswith(e) for e in self.filter_ext)]
-                         if self.filter_ext else all_files)
+            if self.selected_files is not None:
+                # 사용자가 "파일 목록 불러오기" 로 직접 선택한 파일만 받는다.
+                files = list(self.selected_files)
+            else:
+                api       = HfApi()
+                all_files = list(api.list_repo_files(self.repo_id, token=self.token or None))
+                files     = ([f for f in all_files if any(f.endswith(e) for e in self.filter_ext)]
+                             if self.filter_ext else all_files)
 
             if not files:
                 self.finished.emit(False, "다운로드할 파일이 없습니다.\n필터 설정을 확인하세요.")
@@ -357,40 +392,31 @@ class DownloadWorker(QObject):
 
             self.file_list_ready.emit(files)
 
-            # [Fix 10] 이력 스킵 분류 (HEAD 요청 불필요)
-            to_download: list = []
-            log_skipped = 0
-            for f in files:
-                if self._is_completed(f):
-                    log_skipped += 1
-                else:
-                    to_download.append(f)
-
-            if log_skipped:
+            # 완료 이력은 재다운로드를 막지 않는다. 이전에 완료된 파일은
+            # 이어받기/로컬 스킵 없이 새로 받도록 이력만 먼저 비운다.
+            self._force_redownload_files = {f for f in files if self._is_completed(f)}
+            if self._force_redownload_files:
+                for f in self._force_redownload_files:
+                    self._completed_log.discard(f"{self.repo_id}/{f}")
+                self._save_completed_log()
                 self.status_changed.emit(
-                    f"이력 스킵 {log_skipped}개 | 나머지 {len(to_download)}개 크기 계산 중…")
+                    f"완료 이력 {len(self._force_redownload_files)}개를 새로 다운로드합니다…")
 
-            self.file_sizes = self._get_file_sizes(to_download) if to_download else {}
+            self.file_sizes = self._get_file_sizes(files)
 
-            for f in files:
-                if self._is_completed(f):
-                    self.file_sizes.setdefault(f, 1)
-                    with self._bytes_lock:
-                        self.file_downloaded[f] = 1
-
-            self.total_bytes = sum(
-                v for k, v in self.file_sizes.items() if k in to_download)
+            self.total_bytes = sum(self.file_sizes.values())
 
             total_files = len(files)
             self.status_changed.emit(
-                f"{total_files}개 파일 다운로드 시작 (이력 스킵 {log_skipped}개)…")
+                f"{total_files}개 파일 다운로드 시작…")
 
             # ── 모드별 실행 ──────────────────────────────────────────────────
+            failures: list[str] = []
             if self.mode == "fast":
                 with ThreadPoolExecutor(max_workers=4) as pool:
                     future_to_file = {
-                        pool.submit(self.download_file_with_retry, f): f
-                        for f in to_download
+                        pool.submit(self._download_and_verify, f, False): f
+                        for f in files
                     }
                     try:
                         for fut in as_completed(future_to_file):
@@ -403,31 +429,34 @@ class DownloadWorker(QObject):
                                 if not self.ctrl.stopped:
                                     self._mark_completed(fname)
                             except Exception as e:
+                                failures.append(f"{fname}: {e}")
                                 print(f"[오류] {fname}: {e}")
                     except Exception:
                         pass
 
             elif self.mode == "multipart":
-                for f in to_download:
+                for f in files:
                     if self.ctrl.stopped:
                         break
-                    self.download_multipart(f)
+                    self._download_and_verify(f, True)
                     if not self.ctrl.stopped:
                         self._mark_completed(f)
 
             else:  # normal
-                for f in to_download:
+                for f in files:
                     if self.ctrl.stopped:
                         break
-                    self.download_file_with_retry(f)
+                    self._download_and_verify(f, False)
                     if not self.ctrl.stopped:
                         self._mark_completed(f)
 
             if self.ctrl.stopped:
                 self.finished.emit(False, "다운로드가 중지되었습니다.")
+            elif failures:
+                self.finished.emit(False, f"{len(failures)}개 파일 다운로드 또는 무결성 검사 실패\n{failures[0]}")
             else:
                 self.finished.emit(
-                    True, f"✅ 완료!  {total_files}개 파일 (이력 스킵 {log_skipped}개)")
+                    True, f"✅ 완료!  {total_files}개 파일 (무결성 검사 완료)")
 
         except Exception as e:
             self.finished.emit(False, str(e))
@@ -466,6 +495,9 @@ class DownloadWorker(QObject):
             except Exception:
                 if self.ctrl.stopped:
                     return
+                # 재다운로드는 첫 시도만 기존 완료 파일을 덮어쓴다. 전송 중
+                # 끊겼다면 다음 시도부터는 방금 기록된 부분 파일을 Range로 잇는다.
+                self._force_redownload_files.discard(filename)
                 if attempt < MAX_RETRIES - 1:
                     self.status_changed.emit(
                         f"재시도 {attempt + 1}/{MAX_RETRIES}  ↩  "
@@ -473,6 +505,40 @@ class DownloadWorker(QObject):
                     time.sleep(2 ** attempt)
                 else:
                     raise
+
+    def _download_and_verify(self, filename: str, multipart: bool):
+        if multipart:
+            self.download_multipart(filename)
+        else:
+            self.download_file_with_retry(filename)
+        if not self.ctrl.stopped:
+            self._verify_file_integrity(filename)
+
+    def _verify_file_integrity(self, filename: str):
+        """원격 Content-Length와 내려받은 파일 크기를 비교한다."""
+        local_path = os.path.join(self.local_dir, filename)
+        if not os.path.isfile(local_path):
+            raise RuntimeError(f"무결성 검사 실패: 파일이 없습니다 ({filename})")
+
+        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        url = f"https://{self.mirror}/{self.repo_id}/resolve/main/{filename}"
+        try:
+            response = self._session.head(url, headers=headers,
+                                          timeout=15, allow_redirects=True)
+            response.raise_for_status()
+            content_length = response.headers.get("Content-Length")
+            if content_length is None:
+                raise ValueError("Content-Length 헤더가 없습니다")
+            remote_size = int(content_length)
+        except Exception as e:
+            raise RuntimeError(f"무결성 검사 실패: 원격 정보 조회 오류 ({filename}: {e})") from e
+
+        local_size = os.path.getsize(local_path)
+        if local_size != remote_size:
+            raise RuntimeError(
+                f"무결성 검사 실패: 크기 불일치 ({filename}: {local_size} / {remote_size} bytes)")
+
+        self.current_file_changed.emit(f"✅ 크기 확인  {os.path.basename(filename)}")
 
     # =========================================================================
     # 단일 파일 다운로드 (이어받기 + 속도 제한)
@@ -514,8 +580,11 @@ class DownloadWorker(QObject):
                 self.file_downloaded[filename] = self.file_downloaded.get(filename, 0)
             return
 
+        # 완료 이력이 있던 파일은 사용자가 다시 시작한 것이므로 새로 받는다.
+        force_redownload = filename in self._force_redownload_files
+
         # 이미 완료된 파일
-        if remote_size > 0 and existing_size == remote_size:
+        if not force_redownload and remote_size > 0 and existing_size == remote_size:
             self.current_file_changed.emit(f"⏭  Skip  {os.path.basename(filename)}")
             with self._bytes_lock:
                 self.downloaded_bytes         += remote_size
@@ -523,7 +592,7 @@ class DownloadWorker(QObject):
             return
 
         # [Fix 14] 서버가 Range 를 지원하지 않으면 이어받기를 포기하고 처음부터 다시 받는다.
-        can_resume = (existing_size > 0 and remote_size > 0
+        can_resume = (not force_redownload and existing_size > 0 and remote_size > 0
                       and accepts_ranges == "bytes")
 
         file_mode = "wb"
@@ -611,7 +680,7 @@ class DownloadWorker(QObject):
                 accepts_ranges = "bytes"
 
         # 이미 완료된 파일
-        if (remote_size > 0 and os.path.exists(local_path)
+        if (filename not in self._force_redownload_files and remote_size > 0 and os.path.exists(local_path)
                 and os.path.getsize(local_path) == remote_size):
             self.current_file_changed.emit(f"⏭  Skip  {os.path.basename(filename)}")
             with self._bytes_lock:
@@ -724,6 +793,57 @@ class DownloadWorker(QObject):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 파일 목록 조회 워커 — "파일 목록 불러오기" 버튼용. 저장소의 파일명 + 크기를
+# 가져와 체크박스 목록으로 보여준다. 다운로드 워커와 별개로 QThread 에서 실행.
+# ─────────────────────────────────────────────────────────────────────────────
+class FileListFetchWorker(QObject):
+    fetched = Signal(list)   # list[tuple[str filename, int size]]
+    failed  = Signal(str)
+
+    def __init__(self, repo_id, token, mirror, filter_ext):
+        super().__init__()
+        self.repo_id    = repo_id
+        self.token      = token
+        self.mirror     = mirror
+        self.filter_ext = filter_ext
+
+    def run(self):
+        try:
+            api       = HfApi()
+            all_files = list(api.list_repo_files(self.repo_id, token=self.token or None))
+            files     = ([f for f in all_files if any(f.endswith(e) for e in self.filter_ext)]
+                         if self.filter_ext else all_files)
+
+            if not files:
+                self.failed.emit("불러올 파일이 없습니다.\n필터 설정을 확인하세요.")
+                return
+
+            headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+            session = requests.Session()
+
+            def _head(filename: str):
+                url = f"https://{self.mirror}/{self.repo_id}/resolve/main/{filename}"
+                try:
+                    r = session.head(url, headers=headers, timeout=10, allow_redirects=True)
+                    return filename, int(r.headers.get("Content-Length", 0))
+                except Exception:
+                    return filename, 0
+
+            results: list = []
+            with ThreadPoolExecutor(max_workers=16) as pool:
+                for filename, size in pool.map(_head, files):
+                    results.append((filename, size))
+
+            # list_repo_files 순서를 그대로 유지 (HEAD 는 병렬이라 순서가 섞일 수 있음)
+            order = {f: i for i, f in enumerate(files)}
+            results.sort(key=lambda t: order.get(t[0], 0))
+
+            self.fetched.emit(results)
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # 사용법 창 — 메인 창 왼쪽(또는 오른쪽)에 자석처럼 부착되고, 세로 길이는
 # 항상 메인 창과 같다. 화면 가장자리 및 메인 창 가장자리에 스냅한다.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -820,11 +940,14 @@ class UsageDialog(QDialog):
         screen = self.screen() or QApplication.primaryScreen()
         avail  = screen.availableGeometry()
 
-        geo = self.geometry()
-        x, y, w, h = geo.x(), geo.y(), geo.width(), geo.height()
+        frame = self.frameGeometry()
+        x, y, w, h = frame.x(), frame.y(), frame.width(), frame.height()
+        offset_x = self.x() - x
+        offset_y = self.y() - y
 
-        main_geo = self.main_window.geometry()
-        mx, my, mw_, mh_ = main_geo.x(), main_geo.y(), main_geo.width(), main_geo.height()
+        main_frame = self.main_window.frameGeometry()
+        mx, my = main_frame.x(), main_frame.y()
+        mw_, mh_ = main_frame.width(), main_frame.height()
 
         new_x, new_y = x, y
         docked = None
@@ -844,17 +967,17 @@ class UsageDialog(QDialog):
         if docked is None:
             if abs(x - avail.x()) <= SNAP_THRESHOLD_PX:
                 new_x = avail.x()
-            elif abs((x + w) - avail.right()) <= SNAP_THRESHOLD_PX:
-                new_x = avail.right() - w
+            elif abs((x + w) - (avail.x() + avail.width())) <= SNAP_THRESHOLD_PX:
+                new_x = avail.x() + avail.width() - w
 
         if abs(y - avail.y()) <= SNAP_THRESHOLD_PX:
             new_y = avail.y()
-        elif abs((y + h) - avail.bottom()) <= SNAP_THRESHOLD_PX:
-            new_y = avail.bottom() - h
+        elif abs((y + h) - (avail.y() + avail.height())) <= SNAP_THRESHOLD_PX:
+            new_y = avail.y() + avail.height() - h
 
         self.docked_side = docked
         if (new_x, new_y) != (x, y):
-            self.move(new_x, new_y)
+            self.move(new_x + offset_x, new_y + offset_y)
 
     def closeEvent(self, event):
         self.main_window.on_usage_dialog_closed()
@@ -882,6 +1005,11 @@ class MainWindow(QMainWindow):
 
         self.file_widgets: dict[str, tuple] = {}   # filename -> (progressbar, pct_label)
         self.file_sizes:   dict[str, int]   = {}
+
+        # [파일 선택] "파일 목록 불러오기" 결과 보관 + 백그라운드 조회 스레드
+        self.available_file_sizes: dict[str, int] = {}
+        self._flist_thread = None
+        self._flist_worker = None
 
         self.start_time     = 0.0
         self._speed_samples: deque = deque()
@@ -981,22 +1109,24 @@ class MainWindow(QMainWindow):
         screen = self.screen() or QApplication.primaryScreen()
         avail  = screen.availableGeometry()
 
-        geo = self.geometry()
-        x, y, w, h = geo.x(), geo.y(), geo.width(), geo.height()
+        frame = self.frameGeometry()
+        x, y, w, h = frame.x(), frame.y(), frame.width(), frame.height()
+        offset_x = self.x() - x
+        offset_y = self.y() - y
         new_x, new_y = x, y
 
         if abs(x - avail.x()) <= SNAP_THRESHOLD_PX:
             new_x = avail.x()
-        elif abs((x + w) - avail.right()) <= SNAP_THRESHOLD_PX:
-            new_x = avail.right() - w
+        elif abs((x + w) - (avail.x() + avail.width())) <= SNAP_THRESHOLD_PX:
+            new_x = avail.x() + avail.width() - w
 
         if abs(y - avail.y()) <= SNAP_THRESHOLD_PX:
             new_y = avail.y()
-        elif abs((y + h) - avail.bottom()) <= SNAP_THRESHOLD_PX:
-            new_y = avail.bottom() - h
+        elif abs((y + h) - (avail.y() + avail.height())) <= SNAP_THRESHOLD_PX:
+            new_y = avail.y() + avail.height() - h
 
         if (new_x, new_y) != (x, y):
-            self.move(new_x, new_y)
+            self.move(new_x + offset_x, new_y + offset_y)
         if self.usage_dialog is not None and self.usage_dialog.isVisible():
             self.usage_dialog.follow_main()
 
@@ -1079,6 +1209,37 @@ class MainWindow(QMainWindow):
         self.filter_edit = QLineEdit()
         self.filter_edit.setPlaceholderText(".safetensors,.bin")
         v.addWidget(self.filter_edit)
+
+        # ── [파일 선택] 특정 파일만 골라 받기 ──────────────────────────────────
+        v.addWidget(self._field_label(
+            "파일 선택  (불러온 뒤 원하는 파일만 체크 — 불러오지 않으면 전체/필터 그대로 다운로드)"))
+        select_row = QHBoxLayout()
+        self.load_files_btn = QPushButton("📋  파일 목록 불러오기")
+        self.load_files_btn.clicked.connect(self.load_file_list)
+        select_row.addWidget(self.load_files_btn)
+        self.file_select_status = QLabel("")
+        self.file_select_status.setProperty("role", "info")
+        select_row.addWidget(self.file_select_status)
+        select_row.addStretch()
+        v.addLayout(select_row)
+
+        self.file_select_list = QListWidget()
+        self.file_select_list.setFixedHeight(150)
+        self.file_select_list.setVisible(False)
+        v.addWidget(self.file_select_list)
+
+        sel_btn_row = QHBoxLayout()
+        self.select_all_btn = QPushButton("전체 선택")
+        self.select_all_btn.clicked.connect(lambda: self._set_all_file_checked(True))
+        self.deselect_all_btn = QPushButton("전체 해제")
+        self.deselect_all_btn.clicked.connect(lambda: self._set_all_file_checked(False))
+        self.clear_selection_btn = QPushButton("목록 지우기")
+        self.clear_selection_btn.clicked.connect(self._clear_file_selection)
+        for b in (self.select_all_btn, self.deselect_all_btn, self.clear_selection_btn):
+            b.setVisible(False)
+            sel_btn_row.addWidget(b)
+        sel_btn_row.addStretch()
+        v.addLayout(sel_btn_row)
 
         # 속도 제한
         self.speed_limit_edit = QLineEdit("0")
@@ -1170,7 +1331,6 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(self.stop_btn)
 
         v.addLayout(btn_row)
-        v.addStretch()
 
     # =========================================================================
     # 파일 목록 패널 초기화 / 업데이트
@@ -1232,6 +1392,95 @@ class MainWindow(QMainWindow):
             pass
 
     # =========================================================================
+    # [파일 선택] 파일 목록 불러오기 — 체크박스로 원하는 파일만 골라 받기
+    # =========================================================================
+
+    def load_file_list(self):
+        repo_id = self.repo_id_edit.text().strip()
+        if not repo_id:
+            QMessageBox.warning(self, "입력 오류", "Repository ID 를 입력하세요.")
+            return
+        if self._flist_thread is not None and self._flist_thread.isRunning():
+            return   # 이미 조회 중
+
+        token      = self.token_edit.text().strip()
+        mirror     = "huggingface.co" if self.mirror_group.checkedId() == 0 else "hf-mirror.com"
+        filter_ext = [x.strip() for x in self.filter_edit.text().split(",") if x.strip()]
+
+        self.load_files_btn.setEnabled(False)
+        self.load_files_btn.setText("불러오는 중...")
+        self.file_select_status.setText("")
+
+        self._flist_thread = QThread(self)
+        self._flist_worker = FileListFetchWorker(repo_id, token, mirror, filter_ext)
+        self._flist_worker.moveToThread(self._flist_thread)
+
+        self._flist_thread.started.connect(self._flist_worker.run)
+        self._flist_worker.fetched.connect(self._on_file_list_fetched)
+        self._flist_worker.failed.connect(self._on_file_list_failed)
+        self._flist_worker.fetched.connect(self._flist_thread.quit)
+        self._flist_worker.failed.connect(self._flist_thread.quit)
+        self._flist_thread.finished.connect(self._flist_thread.deleteLater)
+
+        self._flist_thread.start()
+
+    def _on_file_list_fetched(self, results: list):
+        self.load_files_btn.setEnabled(True)
+        self.load_files_btn.setText("📋  파일 목록 불러오기")
+
+        self.file_select_list.clear()
+        self.available_file_sizes = {}
+        total_size = 0
+
+        for filename, size in results:
+            self.available_file_sizes[filename] = size
+            total_size += size
+            size_txt = (f"{size / (1024 * 1024):.1f} MB" if size > 0 else "크기 미상")
+            item = QListWidgetItem(f"{filename}   ({size_txt})")
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked)
+            item.setData(Qt.UserRole, filename)
+            self.file_select_list.addItem(item)
+
+        self.file_select_list.setVisible(True)
+        for b in (self.select_all_btn, self.deselect_all_btn, self.clear_selection_btn):
+            b.setVisible(True)
+
+        total_gb = total_size / (1024 ** 3)
+        self.file_select_status.setText(
+            f"{len(results)}개 파일 · 총 {total_gb:.2f} GB  (기본: 전체 선택됨)")
+
+    def _on_file_list_failed(self, msg: str):
+        self.load_files_btn.setEnabled(True)
+        self.load_files_btn.setText("📋  파일 목록 불러오기")
+        QMessageBox.critical(self, "파일 목록 불러오기 실패", msg)
+
+    def _set_all_file_checked(self, checked: bool):
+        state = Qt.Checked if checked else Qt.Unchecked
+        for i in range(self.file_select_list.count()):
+            self.file_select_list.item(i).setCheckState(state)
+
+    def _clear_file_selection(self):
+        """선택 목록을 지워 다음 다운로드부터는 다시 전체/필터 방식으로 받는다."""
+        self.file_select_list.clear()
+        self.file_select_list.setVisible(False)
+        self.available_file_sizes = {}
+        self.file_select_status.setText("")
+        for b in (self.select_all_btn, self.deselect_all_btn, self.clear_selection_btn):
+            b.setVisible(False)
+
+    def _get_selected_files(self):
+        """체크된 파일명 리스트. 목록을 불러온 적이 없으면 None
+        (기존 방식대로 저장소 전체 + 확장자 필터 적용)."""
+        if self.file_select_list.count() == 0:
+            return None
+        return [
+            self.file_select_list.item(i).data(Qt.UserRole)
+            for i in range(self.file_select_list.count())
+            if self.file_select_list.item(i).checkState() == Qt.Checked
+        ]
+
+    # =========================================================================
     # 다운로드 시작 / 중지 / 일시정지
     # =========================================================================
 
@@ -1252,6 +1501,12 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "입력 오류", "Repository ID 를 입력하세요.")
             return
 
+        # [파일 선택] 목록을 불러온 상태라면 체크된 파일만, 아니면 기존 방식(전체+필터)
+        selected_files = self._get_selected_files()
+        if selected_files is not None and len(selected_files) == 0:
+            QMessageBox.warning(self, "선택 오류", "최소 하나의 파일을 선택하세요.")
+            return
+
         self.is_downloading = True
         self.file_sizes     = {}
         self.file_widgets   = {}
@@ -1262,13 +1517,18 @@ class MainWindow(QMainWindow):
         self.pause_btn.setEnabled(True)
         self.pause_btn.setText("⏸")
         self.stop_btn.setEnabled(True)
+        self.load_files_btn.setEnabled(False)
         self.progress_bar.setValue(0)
-        self.status_label.setText("파일 목록 가져오는 중...")
+        if selected_files is not None:
+            self.status_label.setText(f"선택한 {len(selected_files)}개 파일 다운로드 준비 중...")
+        else:
+            self.status_label.setText("파일 목록 가져오는 중...")
 
         self.thread = QThread(self)
         self.worker = DownloadWorker(
             repo_id, local_dir, mode, token, mirror,
-            filter_ext, speed_limit_mb, self._completed_log)
+            filter_ext, speed_limit_mb, self._completed_log,
+            selected_files=selected_files)
         self.worker.moveToThread(self.thread)
 
         self.thread.started.connect(self.worker.run)
@@ -1316,6 +1576,7 @@ class MainWindow(QMainWindow):
         self.pause_btn.setEnabled(False)
         self.pause_btn.setText("⏸")
         self.stop_btn.setEnabled(False)
+        self.load_files_btn.setEnabled(True)
         self.current_file_label.setText("")
         self.status_label.setText("✅ 완료" if success else "⛔ 중지 / 실패")
 
@@ -1480,8 +1741,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-
-
-

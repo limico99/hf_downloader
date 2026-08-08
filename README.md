@@ -7,7 +7,8 @@ GUI에서 손쉽게 내려받을 수 있도록 만든 도구입니다. 대용량
 - **PySide6(Qt6)** 기반의 모던 다크 테마 GUI
 - IDM 스타일의 **멀티파트 병렬 다운로드**로 대용량 파일도 빠르게
 - 끊긴 지점부터 정확히 이어받는 **Range 기반 이어받기**
-- 완료된 파일은 **자동으로 건너뛰는 이력 관리**
+- 완료 이력 관리와 **재다운로드 지원**
+- 다운로드 후 원격 파일 크기 기반 **무결성 검사**
 
 ## 주요 기능
 
@@ -18,11 +19,14 @@ GUI에서 손쉽게 내려받을 수 있도록 만든 도구입니다. 대용량
     받은 뒤 하나로 합치는 IDM 방식 다운로드
 - **안전한 이어받기** — 다운로드 중단 후 재실행 시 `Accept-Ranges` 및 `206 Partial
   Content` 응답을 확인해, 서버가 Range를 지원하지 않으면 손상 없이 처음부터 다시 받습니다.
-- **완료 이력 자동 스킵** — 동일 저장소를 다시 받을 때 이미 완료된 파일은 건너뜁니다
-  (`hf_completed_files.json`).
+- **완료 이력 및 재다운로드** — 동일 저장소를 다시 시작하면 이전 완료 이력이 있어도
+  파일을 새로 내려받습니다. 중단된 파일은 기존처럼 이어받기를 시도합니다.
+- **무결성 검사** — 각 파일 다운로드 후 원격 파일 크기와 비교합니다.
 - **미러 서버 선택** — `huggingface.co` 또는 `hf-mirror.com` 중 선택 가능.
 - **파일 필터 / 속도 제한** — 확장자 필터(`.safetensors,.bin` 등)와 다운로드 속도
   제한(MB/s) 지원.
+- **파일 선택 다운로드** — "파일 목록 불러오기"로 저장소의 파일명·크기를 확인한 뒤,
+  체크박스로 원하는 파일만 골라서 받을 수 있습니다.
 - **파일별 진행률 패널** — 전체 진행률과 별개로 각 파일의 다운로드 진행 상황을
   개별적으로 확인할 수 있습니다.
 - **일시정지 / 재개 / 중지** 지원.
@@ -66,6 +70,8 @@ python hf_downloader.py
 2. 비공개 저장소이거나 접근 제한이 있다면 **HuggingFace Token** 을 입력합니다.
 3. **Save Destination Path** 에서 저장할 폴더를 지정합니다.
 4. 필요하면 **File Filter** 에 확장자를 쉼표로 구분해 입력합니다.
+   특정 파일만 받고 싶다면 **📋 파일 목록 불러오기** 버튼으로 파일 목록을 불러온 뒤
+   원하는 파일만 체크하세요. 불러오지 않으면 전체(또는 필터 적용) 파일을 받습니다.
 5. **Download Mode** 를 선택하고 **▶ DOWNLOAD START** 버튼을 누릅니다.
 
 더 자세한 사용법은 앱 실행 후 메뉴에서 **도움말 → 사용법** 을 확인하세요.
@@ -93,3 +99,27 @@ hf_completed_files.json
 __pycache__/
 *.pyc
 ```
+
+## 라이선스
+
+MIT License
+
+Copyright (c) 2026 limico99
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
